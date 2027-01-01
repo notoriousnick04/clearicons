@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Builds ClearIcons.dylib and packages it as a rootless .deb.
-# Same toolchain expectations as scripts/build.sh: clang (with ld64.lld),
-# dpkg-deb, an iPhoneOS SDK, and ldid.
+# Requirements: clang with ld64.lld, an iPhoneOS SDK, dpkg-deb, and ldid.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-1.1.7}"
+VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")}"
 SDK="${IOS_SDK:-$ROOT/.toolchain/iPhoneOS16.5.sdk}"
 LDID="${LDID:-$ROOT/.toolchain/ldid}"
 LD64="${LD64_LLD:-$ROOT/.toolchain/ld64.lld}"
@@ -50,8 +49,8 @@ for ARCH in arm64 arm64e; do
 	OUT="$BUILD/ClearIcons.${ARCH}.dylib"
 	clang -target "${ARCH}-apple-ios${MIN_IOS}" -isysroot "$SDK" \
 		-O2 -Wall -Wextra -Wno-unused-parameter -fobjc-arc \
-		-I "$ROOT/Sources/clearicons" \
-		-c "$ROOT/Sources/clearicons/ClearIcons.mm" -o "$OBJ"
+		-I "$ROOT/Sources" \
+		-c "$ROOT/Sources/ClearIcons.mm" -o "$OBJ"
 	"$LD64" -arch "$ARCH" -platform_version ios "${MIN_IOS}.0" 16.4 \
 		-syslibroot "$SDK" -dylib -fixup_chains \
 		-install_name /var/jb/usr/lib/TweakInject/ClearIcons.dylib \
@@ -75,13 +74,13 @@ echo "==> staging bundle"
 DYLIB_DIR="$STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries"
 mkdir -p "$DYLIB_DIR" "$STAGE/DEBIAN"
 install -m 0755 "$BUILD/ClearIcons.dylib" "$DYLIB_DIR/ClearIcons.dylib"
-install -m 0644 "$ROOT/Sources/clearicons/ClearIcons.plist" "$DYLIB_DIR/ClearIcons.plist"
-install -m 0755 "$ROOT/packaging/clearicons/postinst" "$STAGE/DEBIAN/postinst"
-install -m 0755 "$ROOT/packaging/clearicons/postrm" "$STAGE/DEBIAN/postrm"
+install -m 0644 "$ROOT/Sources/ClearIcons.plist" "$DYLIB_DIR/ClearIcons.plist"
+install -m 0755 "$ROOT/packaging/postinst" "$STAGE/DEBIAN/postinst"
+install -m 0755 "$ROOT/packaging/postrm" "$STAGE/DEBIAN/postrm"
 
 INSTALLED_SIZE="$(du -sk "$STAGE/var" | cut -f1)"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@INSTALLED_SIZE@/$INSTALLED_SIZE/g" \
-	"$ROOT/packaging/clearicons/control" > "$STAGE/DEBIAN/control"
+	"$ROOT/packaging/control" > "$STAGE/DEBIAN/control"
 chmod 0644 "$STAGE/DEBIAN/control"
 
 echo "==> packaging $DEB_NAME"
