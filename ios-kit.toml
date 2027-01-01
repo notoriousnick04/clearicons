@@ -1,0 +1,26 @@
+[[targets]]
+name = "ClearIcons"
+kind = "dylib"
+sources = ["Sources/ClearIcons.mm"]
+architectures = ["arm64", "arm64e"]
+min_ios = "16.0"
+sdk_version = "16.4"
+flags = ["-fobjc-arc"]
+includes = ["Sources"]
+frameworks = ["UIKit", "Foundation", "QuartzCore", "CoreGraphics", "CoreImage"]
+libraries = ["objc", "System"]
+install_name = "/var/jb/usr/lib/TweakInject/ClearIcons.dylib"
+install = "/var/jb/Library/MobileSubstrate/DynamicLibraries/ClearIcons.dylib"
+
+[[files]]
+source = "Sources/ClearIcons.plist"
+destination = "/var/jb/Library/MobileSubstrate/DynamicLibraries/ClearIcons.plist"
+mode = "0644"
+
+[[scripts]]
+phase = "postinst"
+source = "packaging/postinst"
+
+[[scripts]]
+phase = "postrm"
+source = "packaging/postrm"

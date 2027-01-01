@@ -28,16 +28,17 @@ Preferences live in `/var/jb/var/mobile/Library/Preferences/com.notoriousnick04.
 
 Edit the plist (Filza or `defaults`), then respring. A `com.notoriousnick04.clearicons.changed` Darwin notification reloads prefs live and clears the render cache without a respring.
 
-## Build from source
+## Build and release
 
-Requires clang with `ld64.lld`, `dpkg-deb`, an iPhoneOS SDK, `ldid`, and `llvm-lipo`.
+Builds and releases are owned by the shared [`ios-kit`](https://github.com/notoriousnick04/ios-kit) CLI; this repository only declares its targets in `ios-kit.toml`.
 
 ```bash
-./scripts/build.sh   # -> build/pkg/com.notoriousnick04.clearicons_<version>_iphoneos-arm64.deb
-./scripts/release.sh # builds, tags v<version>, and publishes the .deb to GitHub Releases
+ios-kit build                  # -> build/pkg/com.notoriousnick04.clearicons_<version>_iphoneos-arm64.deb
+ios-kit release --dry-run      # preview tag/push/publish commands
+ios-kit release                # builds, tags v<version>, pushes, and publishes the .deb
 ```
 
-Toolchain expectations: `.toolchain/iPhoneOS16.5.sdk`, `.toolchain/ldid`, and `.toolchain/ld64.lld` (override with `IOS_SDK`, `LDID`, `LD64_LLD`). The bundled `ld64.lld` needed for arm64e is LLVM 23.1.7 with authenticated-pointer chained-fixup support backported; stock LLVM 23 `ld64.lld` rejects `ARM64_RELOC_AUTHENTICATED_POINTER` and crashes on ICF auth relocs. `ClearIcons` ships a universal arm64 + real arm64e dylib (SpringBoard on A12+ is arm64e). The version is read from `VERSION`.
+Install the kit once with `ios-kit`'s `./install.sh` and place the iPhoneOS SDK, `ldid`, and `ld64.lld` (LLVM 23.1.7 with arm64e authenticated-pointer chained-fixup support backported) in `~/.local/share/ios-kit/toolchain`. `ClearIcons` ships a universal arm64 + real arm64e dylib (SpringBoard on A12+ is arm64e). The version is read from `VERSION`; package metadata lives in `packaging/control`.
 
 The Sileo source (`notoriousnick04/sileo-repo`) automatically picks up the newest GitHub Release `.deb` from this repository. Create a release whenever a new version is ready; the source index refreshes on its schedule or can be updated manually.
 
@@ -46,6 +47,6 @@ The Sileo source (`notoriousnick04/sileo-repo`) automatically picks up the newes
 ```
 Sources/            ClearIcons.mm (SpringBoard hooks), ClearIcons.plist
 packaging/          control, postinst, postrm
-scripts/            build.sh, release.sh
+ios-kit.toml        build and staging manifest for the shared ios-kit CLI
 VERSION             package version (single source)
 ```
