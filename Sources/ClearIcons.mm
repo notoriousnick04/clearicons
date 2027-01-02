@@ -16,6 +16,7 @@
 #import <notify.h>
 #import <math.h>
 #import <stdarg.h>
+#import <string.h>
 
 static NSString *const kPrefsDomain = @"com.notoriousnick04.clearicons";
 static NSString *const kPrefsChangedDarwin = @"com.notoriousnick04.clearicons.changed";
@@ -34,7 +35,6 @@ static CGFloat gAlpha = 0.62;
 static NSMapTable *gCache = nil;
 static NSHashTable *gIconViews = nil;
 static CIContext *gCIContext = nil;
-static CGColorSpaceRef gColorSpace = NULL;
 static int gNotifyToken = 0;
 static NSMutableDictionary *gOverlayCache = nil;
 
@@ -132,6 +132,22 @@ static NSInteger ResolveStyle(UITraitCollection *tc) {
 	return (tc.userInterfaceStyle == UIUserInterfaceStyleDark) ? 1 : 0;
 }
 
+static CGColorSpaceRef ColorSpace(void) {
+	static CGColorSpaceRef space = NULL;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	});
+	return space;
+}
+
+static NSNumber *VariantCacheKey(NSInteger style, CGFloat alpha, BOOL mini) {
+	long long a = (long long)llround(alpha * 1000.0);
+	long long k = (long long)style * 1000000LL + a;
+	if (mini) k = -(k + 1);
+	return @(k);
+}
+
 static CGImageRef RenderFiltered(CGImageRef cg, NSInteger style) {
 	CIImage *in = [CIImage imageWithCGImage:cg];
 	if (!in) return NULL;
@@ -146,78 +162,16 @@ static CGImageRef RenderFiltered(CGImageRef cg, NSInteger style) {
 	return [gCIContext createCGImage:out fromRect:out.extent];
 }
 
-static CGImageRef CreateClearCGImage(CGImageRef cg, NSInteger style, CGFloat alpha) {
-	if (!cg) return NULL;
-	size_t w = CGImageGetWidth(cg);
-	size_t h = CGImageGetHeight(cg);
-	if (w < 24 || h < 24 || w > 4096 || h > 4096) return NULL;
-
-	if (!gColorSpace) {
-		gColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-		if (!gColorSpace) return NULL;
-	}
-
-	CGImageRef filtered = RenderFiltered(cg, style);
-	CGImageRef base = filtered ? filtered : CGImageRetain(cg);
-
-	CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, gColorSpace,
-	                                         kCGImageAlphaPremultipliedLast);
-	if (!ctx) {
-		CGImageRelease(base);
-		return NULL;
-	}
-	CGRect rect = CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
-	CGContextDrawImage(ctx, rect, base);
-	CGImageRelease(base);
-
-	CGFloat r = (CGFloat)w * 0.2237;
-	UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:r];
-	CGContextSaveGState(ctx);
-	CGContextAddPath(ctx, clip.CGPath);
-	CGContextClip(ctx);
-
-	// The underlay supplies the blurred wallpaper. This tint only gives the
-	// tile its own glass body so an icon does not look like a bare cutout.
-	CGFloat lightWash[8] = {1, 1, 1, 0.16, 1, 1, 1, 0.02};
-	CGFloat darkWash[8] = {0, 0, 0, 0.24, 0, 0, 0, 0.08};
-	CGFloat locs[2] = {0.0, 1.0};
-	CGGradientRef wash = CGGradientCreateWithColorComponents(
-		gColorSpace, style == 1 ? darkWash : lightWash, locs, 2);
-	if (wash) {
-		CGContextDrawLinearGradient(ctx, wash,
-		                            CGPointMake(0, (CGFloat)h),
-		                            CGPointMake((CGFloat)w, 0),
-		                            (CGGradientDrawingOptions)0);
-		CGGradientRelease(wash);
-	}
-	CGContextRestoreGState(ctx);
-
-	CGImageRef opaque = CGBitmapContextCreateImage(ctx);
-	CGContextRelease(ctx);
-	if (!opaque) return NULL;
-
-	CGContextRef outCtx = CGBitmapContextCreate(NULL, w, h, 8, 0, gColorSpace,
-	                                            kCGImageAlphaPremultipliedLast);
-	if (!outCtx) {
-		CGImageRelease(opaque);
-		return NULL;
-	}
-	CGContextSetAlpha(outCtx, alpha);
-	CGContextDrawImage(outCtx, rect, opaque);
-	CGImageRelease(opaque);
-	CGImageRef clear = CGBitmapContextCreateImage(outCtx);
-	CGContextRelease(outCtx);
-	return clear;
-}
-
 static void DrawGlassOverlay(CGContextRef ctx, CGRect rect, CGFloat radius,
                              NSInteger style, CGFloat scale) {
 	CGFloat w = rect.size.width;
 	CGFloat h = rect.size.height;
 	CGFloat minSide = MIN(w, h);
 	if (minSide <= 0.0 || scale <= 0.0) return;
-	CGContextSaveGState(ctx);
+	CGColorSpaceRef space = ColorSpace();
+	if (!space) return;
 	UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:radius];
+	CGContextSaveGState(ctx);
 	CGContextAddPath(ctx, clip.CGPath);
 	CGContextClip(ctx);
 
@@ -231,7 +185,7 @@ static void DrawGlassOverlay(CGContextRef ctx, CGRect rect, CGFloat radius,
 	CGFloat bloomA = style == 1 ? 0.16 : 0.30;
 	CGFloat bloomColors[8] = {1, 1, 1, bloomA, 1, 1, 1, 0.0};
 	CGFloat locs[2] = {0.0, 1.0};
-	CGGradientRef bloom = CGGradientCreateWithColorComponents(gColorSpace, bloomColors, locs, 2);
+	CGGradientRef bloom = CGGradientCreateWithColorComponents(space, bloomColors, locs, 2);
 	if (bloom) {
 		CGContextDrawRadialGradient(ctx, bloom,
 		                            CGPointMake(bloomStartX, bloomStartY), 0.0,
@@ -244,7 +198,7 @@ static void DrawGlassOverlay(CGContextRef ctx, CGRect rect, CGFloat radius,
 	if (style != 1) {
 		CGFloat sheenEnd = h * 0.46;
 		CGFloat sheenColors[8] = {1, 1, 1, 0.22, 1, 1, 1, 0.0};
-		CGGradientRef sheen = CGGradientCreateWithColorComponents(gColorSpace, sheenColors, locs, 2);
+		CGGradientRef sheen = CGGradientCreateWithColorComponents(space, sheenColors, locs, 2);
 		if (sheen) {
 			CGContextDrawLinearGradient(ctx, sheen,
 			                            CGPointMake(0.0, 0.0),
@@ -285,11 +239,9 @@ static UIImage *GlassOverlayImage(NSUInteger pw, NSUInteger ph, CGFloat radius,
 		UIImage *cached = gOverlayCache[key];
 		if (cached) return cached;
 	}
-	if (!gColorSpace) {
-		gColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-		if (!gColorSpace) return nil;
-	}
-	CGContextRef ctx = CGBitmapContextCreate(NULL, pw, ph, 8, 0, gColorSpace,
+	CGColorSpaceRef space = ColorSpace();
+	if (!space) return nil;
+	CGContextRef ctx = CGBitmapContextCreate(NULL, pw, ph, 8, 0, space,
 	                                         kCGImageAlphaPremultipliedLast);
 	if (!ctx) return nil;
 	CGRect rect = CGRectMake(0, 0, (CGFloat)pw, (CGFloat)ph);
@@ -308,41 +260,118 @@ static UIImage *GlassOverlayImage(NSUInteger pw, NSUInteger ph, CGFloat radius,
 	return img;
 }
 
-static UIImage *RenderClearIcon(UIImage *src, NSInteger style, CGFloat alpha) {
-	if (!src) return nil;
-	CGImageRef clear = CreateClearCGImage(src.CGImage, style, alpha);
-	if (!clear) return nil;
-	size_t w = CGImageGetWidth(clear);
-	size_t h = CGImageGetHeight(clear);
-	if (!gColorSpace) {
-		gColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-		if (!gColorSpace) {
-			CGImageRelease(clear);
-			return nil;
-		}
-	}
-	CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, gColorSpace,
+// Single-context icon pipeline: filtered artwork + wash, whole-tile alpha via
+// destination-in, then the overlay (bloom/sheen/rim for full icons, sheen/rim
+// for folder preview minis). One bitmap context and one full-image blit per icon.
+static CGImageRef CreateGlassIconCGImage(CGImageRef cg, NSInteger style, CGFloat alpha,
+                                         CGFloat scale, BOOL mini) {
+	if (!cg) return NULL;
+	size_t w = CGImageGetWidth(cg);
+	size_t h = CGImageGetHeight(cg);
+	if (w < 24 || h < 24 || w > 4096 || h > 4096) return NULL;
+	CGColorSpaceRef space = ColorSpace();
+	if (!space) return NULL;
+
+	CGImageRef filtered = RenderFiltered(cg, style);
+	CGImageRef base = filtered ? filtered : CGImageRetain(cg);
+
+	CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, space,
 	                                         kCGImageAlphaPremultipliedLast);
 	if (!ctx) {
-		CGImageRelease(clear);
-		return nil;
+		CGImageRelease(base);
+		return NULL;
 	}
 	CGRect rect = CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
-	CGContextDrawImage(ctx, rect, clear);
-	CGImageRelease(clear);
+	CGContextDrawImage(ctx, rect, base);
+	CGImageRelease(base);
 
+	CGFloat r = (CGFloat)w * 0.2237;
+	UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:r];
 	CGContextSaveGState(ctx);
-	// Match CALayer's top-left coordinate space for the glass bloom, sheen, and rim.
-	CGContextTranslateCTM(ctx, 0.0, (CGFloat)h);
-	CGContextScaleCTM(ctx, 1.0, -1.0);
-	CGFloat minSide = MIN((CGFloat)w, (CGFloat)h);
-	CGFloat radius = minSide * 0.2237;
-	CGFloat scale = src.scale > 0.0 ? src.scale : 1.0;
-	DrawGlassOverlay(ctx, rect, radius, style, scale);
+	CGContextAddPath(ctx, clip.CGPath);
+	CGContextClip(ctx);
+
+	// The underlay supplies the blurred wallpaper. This tint only gives the
+	// tile its own glass body so an icon does not look like a bare cutout.
+	CGFloat lightWash[8] = {1, 1, 1, 0.16, 1, 1, 1, 0.02};
+	CGFloat darkWash[8] = {0, 0, 0, 0.24, 0, 0, 0, 0.08};
+	CGFloat locs[2] = {0.0, 1.0};
+	CGGradientRef wash = CGGradientCreateWithColorComponents(
+		space, style == 1 ? darkWash : lightWash, locs, 2);
+	if (wash) {
+		CGContextDrawLinearGradient(ctx, wash,
+		                            CGPointMake(0, (CGFloat)h),
+		                            CGPointMake((CGFloat)w, 0),
+		                            (CGGradientDrawingOptions)0);
+		CGGradientRelease(wash);
+	}
 	CGContextRestoreGState(ctx);
 
-	CGImageRef baked = CGBitmapContextCreateImage(ctx);
+	if (alpha < 1.0) {
+		// Scale the composed tile by alpha as one premultiplied layer instead of
+		// drawing it through a second bitmap context.
+		CGContextSetBlendMode(ctx, kCGBlendModeDestinationIn);
+		CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, alpha);
+		CGContextFillRect(ctx, rect);
+		CGContextSetBlendMode(ctx, kCGBlendModeNormal);
+	}
+
+	if (!mini) {
+		// Match CALayer's top-left coordinate space for the glass bloom, sheen, and rim.
+		CGContextSaveGState(ctx);
+		CGContextTranslateCTM(ctx, 0.0, (CGFloat)h);
+		CGContextScaleCTM(ctx, 1.0, -1.0);
+		CGFloat minSide = MIN((CGFloat)w, (CGFloat)h);
+		DrawGlassOverlay(ctx, rect, minSide * 0.2237, style, scale);
+		CGContextRestoreGState(ctx);
+	} else {
+		UIBezierPath *miniClip = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:r];
+		CGContextSaveGState(ctx);
+		CGContextAddPath(ctx, miniClip.CGPath);
+		CGContextClip(ctx);
+		if (style != 1) {
+			CGFloat sheen[8] = {1, 1, 1, 0.20, 1, 1, 1, 0.0};
+			CGFloat locs[2] = {0.0, 1.0};
+			CGGradientRef g = CGGradientCreateWithColorComponents(space, sheen, locs, 2);
+			if (g) {
+				CGContextDrawLinearGradient(ctx, g,
+				                            CGPointMake(0, (CGFloat)h),
+				                            CGPointMake(0, (CGFloat)h * 0.50),
+				                            (CGGradientDrawingOptions)0);
+				CGGradientRelease(g);
+			}
+		}
+		CGContextRestoreGState(ctx);
+
+		CGFloat line = MAX(1.0, (CGFloat)w * 0.030);
+		CGFloat inset = line * 0.5 + (CGFloat)w * 0.01;
+		UIBezierPath *rim = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, inset, inset)
+		                                               cornerRadius:MAX(0.0, r - inset)];
+		CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0
+		                                                         alpha:(style == 1 ? 0.36 : 0.60)].CGColor);
+		CGContextSetLineWidth(ctx, line);
+		CGContextAddPath(ctx, rim.CGPath);
+		CGContextStrokePath(ctx);
+
+		CGFloat iInset = inset + line * 1.1;
+		UIBezierPath *inner = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, iInset, iInset)
+		                                                  cornerRadius:MAX(0.0, r - iInset)];
+		CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:0.0
+		                                                         alpha:(style == 1 ? 0.28 : 0.14)].CGColor);
+		CGContextSetLineWidth(ctx, MAX(1.0, line * 0.65));
+		CGContextAddPath(ctx, inner.CGPath);
+		CGContextStrokePath(ctx);
+	}
+
+	CGImageRef out = CGBitmapContextCreateImage(ctx);
 	CGContextRelease(ctx);
+	return out;
+}
+
+static UIImage *RenderClearIcon(UIImage *src, NSInteger style, CGFloat alpha) {
+	if (!src) return nil;
+	CGFloat scale = src.scale > 0.0 ? src.scale : 1.0;
+	CGImageRef baked = CreateGlassIconCGImage(src.CGImage, style, alpha, scale, NO);
 	if (!baked) return nil;
 	UIImage *result = [UIImage imageWithCGImage:baked scale:src.scale orientation:UIImageOrientationUp];
 	CGImageRelease(baked);
@@ -353,7 +382,7 @@ static UIImage *ClearVariantImage(UIImage *src, NSInteger style, CGFloat alpha) 
 	if (!src) return nil;
 	if (objc_getAssociatedObject(src, kProcessedKey)) return src;
 
-	NSString *key = [NSString stringWithFormat:@"%ld-%.3f", (long)style, alpha];
+	NSNumber *key = VariantCacheKey(style, alpha, NO);
 	@synchronized (gCache) {
 		UIImage *cached = [[gCache objectForKey:src] objectForKey:key];
 		if (cached) return cached;
@@ -380,7 +409,9 @@ static UIImage *ClearVariantImage(UIImage *src, NSInteger style, CGFloat alpha) 
 static CGFloat CornerRadiusOf(UIView *view) {
 	CGSize size = view.bounds.size;
 	CGFloat fallback = MIN(size.width, size.height) * 0.2237;
-	SEL sel = sel_registerName("continuousCornerRadius");
+	static SEL sel;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ sel = sel_registerName("continuousCornerRadius"); });
 	if (![view respondsToSelector:sel]) return fallback;
 	IMP imp = [view methodForSelector:sel];
 	CGFloat r = ((CGFloat (*)(id, SEL))imp)(view, sel);
@@ -389,17 +420,28 @@ static CGFloat CornerRadiusOf(UIView *view) {
 }
 
 static id CACreateFilter(NSString *name) {
-	Class cls = NSClassFromString(@"CAFilter");
-	if (!cls) return nil;
-	SEL sel = sel_registerName("filterWithName:");
-	if (![(id)cls respondsToSelector:sel]) return nil;
+	static Class cls;
+	static SEL sel;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		cls = NSClassFromString(@"CAFilter");
+		sel = sel_registerName("filterWithName:");
+	});
+	if (!cls || ![(id)cls respondsToSelector:sel]) return nil;
 	IMP imp = [(id)cls methodForSelector:sel];
 	id (*fn)(id, SEL, NSString *) = (id (*)(id, SEL, NSString *))imp;
 	return fn((id)cls, sel, name);
 }
 
+static Class BackdropLayerClass(void) {
+	static Class cls;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ cls = NSClassFromString(@"CABackdropLayer"); });
+	return cls;
+}
+
 static CALayer *CreateGlassLayer(NSInteger style, CGFloat minSide) {
-	Class backdropClass = NSClassFromString(@"CABackdropLayer");
+	Class backdropClass = BackdropLayerClass();
 	CALayer *layer = backdropClass ? [(CALayer *)[(id)backdropClass alloc] init] : [CALayer layer];
 	layer.name = @"clearicons.backdrop";
 	layer.masksToBounds = YES;
@@ -428,16 +470,23 @@ static CALayer *CreateGlassLayer(NSInteger style, CGFloat minSide) {
 	return layer;
 }
 
+static Class FolderIconViewClass(void) {
+	static Class cls;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ cls = objc_getClass("SBFolderIconImageView"); });
+	return cls;
+}
+
 static BOOL IsFolderIconView(id view) {
-	Class cls = objc_getClass("SBFolderIconImageView");
+	Class cls = FolderIconViewClass();
 	return cls && [view isKindOfClass:cls];
 }
 
 static void SetFolderMaterialHidden(UIView *view, BOOL hidden) {
 	if (!IsFolderIconView(view)) return;
 	for (UIView *sub in view.subviews) {
-		NSString *cls = NSStringFromClass([sub class]);
-		if ([cls hasPrefix:@"MTMaterialView"] || [cls containsString:@"MaterialView"]) {
+		const char *name = class_getName([sub class]);
+		if (name && strstr(name, "MaterialView")) {
 			sub.hidden = hidden;
 		}
 	}
@@ -453,9 +502,9 @@ static void HideGlass(UIView *view) {
 
 static BOOL FolderContentPresent(UIView *view) {
 	for (UIView *sub in view.subviews) {
-		NSString *cls = NSStringFromClass([sub class]);
-		if ([cls containsString:@"SBFloatyFolder"] || [cls containsString:@"SBFolderBackground"] ||
-		    [cls containsString:@"SBFolderScrollView"]) return YES;
+		const char *name = class_getName([sub class]);
+		if (name && (strstr(name, "SBFloatyFolder") || strstr(name, "SBFolderBackground") ||
+		             strstr(name, "SBFolderScrollView"))) return YES;
 		if (FolderContentPresent(sub)) return YES;
 	}
 	return NO;
@@ -463,7 +512,8 @@ static BOOL FolderContentPresent(UIView *view) {
 
 static CALayer *BadgeLayerForView(UIView *view) {
 	for (UIView *sub in view.subviews) {
-		if ([NSStringFromClass([sub class]) containsString:@"Badge"]) return sub.layer;
+		const char *name = class_getName([sub class]);
+		if (name && strstr(name, "Badge")) return sub.layer;
 		CALayer *nested = BadgeLayerForView(sub);
 		if (nested) return nested;
 	}
@@ -577,23 +627,70 @@ static void EnsureGlass(UIView *view, NSInteger style, BOOL visible) {
 
 #pragma mark - Folder preview mini icons
 
-static CGImageRef CreateMiniClearCGImage(CGImageRef cg, NSInteger style, CGFloat alpha);
-
 static BOOL CellHasVisiblePixels(CGImageRef cell) {
 	if (!cell) return NO;
 	size_t cw = CGImageGetWidth(cell);
 	size_t ch = CGImageGetHeight(cell);
 	if (cw == 0 || ch == 0) return NO;
-	CGContextRef tmp = CGBitmapContextCreate(NULL, cw, ch, 8, 0, gColorSpace,
+
+	CGImageAlphaInfo alphaInfo = CGImageGetAlphaInfo(cell);
+	if (alphaInfo == kCGImageAlphaNone || alphaInfo == kCGImageAlphaNoneSkipFirst ||
+	    alphaInfo == kCGImageAlphaNoneSkipLast) {
+		return YES;
+	}
+
+	CFDataRef data = NULL;
+	CGDataProviderRef provider = CGImageGetDataProvider(cell);
+	if (provider) data = CGDataProviderCopyData(provider);
+	if (!data) return YES;
+	const UInt8 *bytes = CFDataGetBytePtr(data);
+	CFIndex length = CFDataGetLength(data);
+	size_t bpc = CGImageGetBitsPerComponent(cell);
+	size_t bpp = CGImageGetBitsPerPixel(cell);
+	size_t bpr = CGImageGetBytesPerRow(cell);
+	BOOL has = NO;
+
+	if (bpc == 8 && bpp == 32 && length >= (CFIndex)(bpr * (ch - 1) + cw * 4)) {
+		BOOL first = (alphaInfo == kCGImageAlphaPremultipliedFirst ||
+		              alphaInfo == kCGImageAlphaFirst);
+		size_t alphaOffset = first ? 0 : 3;
+		if (CGImageGetByteOrderInfo(cell) == kCGBitmapByteOrder32Little) {
+			alphaOffset = 3 - alphaOffset;
+		}
+		for (size_t y = 0; y < ch && !has; y++) {
+			const UInt8 *row = bytes + y * bpr;
+			for (size_t x = 0; x < cw; x++) {
+				if (row[x * 4 + alphaOffset] > 8) { has = YES; break; }
+			}
+		}
+		CFRelease(data);
+		return has;
+	}
+	if (bpc == 8 && bpp == 8 && alphaInfo == kCGImageAlphaOnly &&
+	    length >= (CFIndex)(bpr * (ch - 1) + cw)) {
+		for (size_t y = 0; y < ch && !has; y++) {
+			const UInt8 *row = bytes + y * bpr;
+			for (size_t x = 0; x < cw; x++) {
+				if (row[x] > 8) { has = YES; break; }
+			}
+		}
+		CFRelease(data);
+		return has;
+	}
+	CFRelease(data);
+
+	// Unrecognized pixel layout: rasterize once into a known format and scan.
+	CGColorSpaceRef space = ColorSpace();
+	if (!space) return YES;
+	CGContextRef tmp = CGBitmapContextCreate(NULL, cw, ch, 8, 0, space,
 	                                         kCGImageAlphaPremultipliedLast);
 	if (!tmp) return YES;
 	CGRect rect = CGRectMake(0, 0, (CGFloat)cw, (CGFloat)ch);
 	CGContextDrawImage(tmp, rect, cell);
-	unsigned char *data = (unsigned char *)CGBitmapContextGetData(tmp);
-	size_t bpr = CGBitmapContextGetBytesPerRow(tmp);
-	BOOL has = NO;
+	unsigned char *pixels = (unsigned char *)CGBitmapContextGetData(tmp);
+	size_t rowBytes = CGBitmapContextGetBytesPerRow(tmp);
 	for (size_t y = 0; y < ch && !has; y++) {
-		unsigned char *row = data + y * bpr;
+		unsigned char *row = pixels + y * rowBytes;
 		for (size_t x = 0; x < cw; x++) {
 			if (row[x * 4 + 3] > 8) { has = YES; break; }
 		}
@@ -603,17 +700,24 @@ static BOOL CellHasVisiblePixels(CGImageRef cell) {
 }
 
 static id ProcessedMiniGridImage(id srcObj, NSInteger style, CGFloat alpha) {
-	Class gridClass = NSClassFromString(@"SBIconGridImage");
+	static Class gridClass;
+	static SEL sCells, sIconAt, sPatch, sTreated, sLoading;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		gridClass = NSClassFromString(@"SBIconGridImage");
+		sCells = sel_registerName("numberOfCells");
+		sIconAt = sel_registerName("iconImageAtIndex:");
+		sPatch = sel_registerName("gridImageByPatchingCellAtIndex:cellImageProviderBlock:");
+		sTreated = sel_registerName("isIconImageTreatedAtIndex:");
+		sLoading = sel_registerName("isIconImageLoadingAtIndex:");
+	});
 	if (!srcObj || !gridClass || ![srcObj isKindOfClass:gridClass]) return srcObj;
-	NSString *key = [NSString stringWithFormat:@"minigrid-%ld-%.3f", (long)style, alpha];
+	NSNumber *key = VariantCacheKey(style, alpha, YES);
 	@synchronized (gCache) {
 		NSDictionary *per = [gCache objectForKey:srcObj];
 		id cached = per[key];
 		if (cached) return cached;
 	}
-	SEL sCells = sel_registerName("numberOfCells");
-	SEL sIconAt = sel_registerName("iconImageAtIndex:");
-	SEL sPatch = sel_registerName("gridImageByPatchingCellAtIndex:cellImageProviderBlock:");
 	if (![srcObj respondsToSelector:sCells] || ![srcObj respondsToSelector:sIconAt] ||
 	    ![srcObj respondsToSelector:sPatch]) return srcObj;
 	NSUInteger (*fnCells)(id, SEL) = (NSUInteger (*)(id, SEL))[srcObj methodForSelector:sCells];
@@ -621,8 +725,6 @@ static id ProcessedMiniGridImage(id srcObj, NSInteger style, CGFloat alpha) {
 	id (*fnPatch)(id, SEL, NSUInteger, id) = (id (*)(id, SEL, NSUInteger, id))[srcObj methodForSelector:sPatch];
 	NSUInteger count = fnCells(srcObj, sCells);
 	id cur = srcObj;
-	SEL sTreated = sel_registerName("isIconImageTreatedAtIndex:");
-	SEL sLoading = sel_registerName("isIconImageLoadingAtIndex:");
 	BOOL (*fnTreated)(id, SEL, NSUInteger) = [srcObj respondsToSelector:sTreated]
 		? (BOOL (*)(id, SEL, NSUInteger))[srcObj methodForSelector:sTreated] : NULL;
 	BOOL (*fnLoading)(id, SEL, NSUInteger) = [srcObj respondsToSelector:sLoading]
@@ -631,7 +733,7 @@ static id ProcessedMiniGridImage(id srcObj, NSInteger style, CGFloat alpha) {
 		UIImage *cell = fnIconAt(srcObj, sIconAt, i);
 		if (![cell isKindOfClass:[UIImage class]] || !cell.CGImage) continue;
 		if (!CellHasVisiblePixels(cell.CGImage)) continue;
-		CGImageRef processed = CreateMiniClearCGImage(cell.CGImage, style, alpha);
+		CGImageRef processed = CreateGlassIconCGImage(cell.CGImage, style, alpha, cell.scale, YES);
 		if (!processed) continue;
 		UIImage *out = [UIImage imageWithCGImage:processed scale:cell.scale
 		                             orientation:cell.imageOrientation];
@@ -665,71 +767,6 @@ static id ProcessedMiniGridImage(id srcObj, NSInteger style, CGFloat alpha) {
 	return cur;
 }
 
-static CGImageRef CreateMiniClearCGImage(CGImageRef cg, NSInteger style, CGFloat alpha) {
-	CGImageRef clear = CreateClearCGImage(cg, style, alpha);
-	if (!clear) return NULL;
-	size_t w = CGImageGetWidth(clear);
-	size_t h = CGImageGetHeight(clear);
-	if (!gColorSpace) {
-		gColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-		if (!gColorSpace) {
-			CGImageRelease(clear);
-			return NULL;
-		}
-	}
-	CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, gColorSpace,
-	                                         kCGImageAlphaPremultipliedLast);
-	if (!ctx) {
-		CGImageRelease(clear);
-		return NULL;
-	}
-	CGRect rect = CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
-	CGContextDrawImage(ctx, rect, clear);
-	CGImageRelease(clear);
-
-	CGFloat r = (CGFloat)w * 0.2237;
-	UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:r];
-	CGContextSaveGState(ctx);
-	CGContextAddPath(ctx, clip.CGPath);
-	CGContextClip(ctx);
-	if (style != 1) {
-		CGFloat sheen[8] = {1, 1, 1, 0.20, 1, 1, 1, 0.0};
-		CGFloat locs[2] = {0.0, 1.0};
-		CGGradientRef g = CGGradientCreateWithColorComponents(gColorSpace, sheen, locs, 2);
-		if (g) {
-			CGContextDrawLinearGradient(ctx, g,
-			                            CGPointMake(0, (CGFloat)h),
-			                            CGPointMake(0, (CGFloat)h * 0.50),
-			                            (CGGradientDrawingOptions)0);
-			CGGradientRelease(g);
-		}
-	}
-	CGContextRestoreGState(ctx);
-
-	CGFloat line = MAX(1.0, (CGFloat)w * 0.030);
-	CGFloat inset = line * 0.5 + (CGFloat)w * 0.01;
-	UIBezierPath *rim = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, inset, inset)
-	                                               cornerRadius:MAX(0.0, r - inset)];
-	CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0
-	                                                         alpha:(style == 1 ? 0.36 : 0.60)].CGColor);
-	CGContextSetLineWidth(ctx, line);
-	CGContextAddPath(ctx, rim.CGPath);
-	CGContextStrokePath(ctx);
-
-	CGFloat iInset = inset + line * 1.1;
-	UIBezierPath *inner = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, iInset, iInset)
-	                                                  cornerRadius:MAX(0.0, r - iInset)];
-	CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:0.0
-	                                                         alpha:(style == 1 ? 0.28 : 0.14)].CGColor);
-	CGContextSetLineWidth(ctx, MAX(1.0, line * 0.65));
-	CGContextAddPath(ctx, inner.CGPath);
-	CGContextStrokePath(ctx);
-
-	CGImageRef out = CGBitmapContextCreateImage(ctx);
-	CGContextRelease(ctx);
-	return out;
-}
-
 static void ApplyToView(id view, UIImage *image, void (*orig)(id, SEL, UIImage *), SEL sel) {
 	if (!orig) return;
 	if (!gEnabled) {
@@ -761,16 +798,17 @@ static void hooked_iconSetDisplayedImage(id self, SEL _cmd, UIImage *image) {
 static void hooked_iconUpdateImageContents(id self, SEL _cmd, UIImage *image,
                                            id appearance, BOOL isReal,
                                            BOOL animated) {
+	NSInteger style = ResolveStyle([self traitCollection]);
 	UIImage *out = image;
 	if (gEnabled && image && image.size.width > 0.0 &&
 	    !objc_getAssociatedObject(image, kProcessedKey)) {
 		objc_setAssociatedObject(self, kOrigImageKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-		UIImage *processed = ClearVariantImage(image, ResolveStyle([self traitCollection]), gAlpha);
+		UIImage *processed = ClearVariantImage(image, style, gAlpha);
 		if (processed) out = processed;
 	}
 	orig_updateImageContents(self, _cmd, out, appearance, isReal, animated);
 	if (gEnabled && objc_getAssociatedObject(self, kOrigImageKey)) {
-		EnsureGlass(self, ResolveStyle([self traitCollection]), YES);
+		EnsureGlass(self, style, YES);
 	}
 }
 
@@ -834,6 +872,8 @@ static void hooked_didMoveToSuperview(id self, SEL _cmd) {
 }
 
 static void ReapplyAllIcons(void) {
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
 	for (UIView *view in gIconViews.allObjects) {
 		UIImage *orig = objc_getAssociatedObject(view, kOrigImageKey);
 		NSInteger style = ResolveStyle(view.traitCollection);
@@ -850,6 +890,7 @@ static void ReapplyAllIcons(void) {
 			}
 		}
 	}
+	[CATransaction commit];
 }
 
 __attribute__((constructor)) static void ClearIconsInit(void) {

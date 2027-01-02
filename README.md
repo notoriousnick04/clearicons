@@ -2,7 +2,7 @@
 
 A rootless SpringBoard tweak for jailbroken iOS (tested target: Dopamine, iOS 18.5, `iphoneos-arm64`) that re-renders every home screen, dock, folder, and App Library icon with an iOS 26-style liquid glass treatment on iOS 18: a live backdrop blur behind each icon tile (gaussian blur + saturation via `CABackdropLayer`, with a `UIVisualEffectView` fallback), translucent desaturated artwork above it, plus bloom, top sheen, and a specular glass rim overlay.
 
-Current release: **1.1.7**. Package ID `com.notoriousnick04.clearicons`; upgrading from the old `com.killywilly.clearicons` package replaces it automatically and migrates preferences.
+Current release: **1.1.8**. Package ID `com.notoriousnick04.clearicons`; upgrading from the old `com.killywilly.clearicons` package replaces it automatically and migrates preferences.
 
 ## Install (Sileo)
 
